@@ -75,6 +75,45 @@ def _format_risk_detail(assessments: list) -> str:
     return "\n".join(lines)
 
 
+# PENDING means "not assessed yet", not a severity, so it ranks below every real
+# verdict -- an order with one PENDING and one HIGH is HIGH. It still beats "" so a
+# wholly-unassessed order reads as PENDING rather than blank, which would look like a
+# clean order that had been checked.
+_RISK_ORDER = {"PENDING": 0, "NONE": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4}
+
+
+def _risk_from_node(risk) -> dict:
+    """The three risk values of an order from Shopify's `risk` block.
+
+    Shopify grades an order per fraud provider AND gives its own aggregate
+    recommendation. Both are kept: the worst single assessment wins for the level,
+    because one provider calling an order HIGH is the whole point of the flag even
+    when another says LOW. Used by the pull and by the poll that fills in a verdict
+    on an order a webhook created.
+    """
+    risk = risk or {}
+    assessments = []
+    for a in (risk.get("assessments") or []):
+        assessments.append({
+            "risk_level": (a.get("riskLevel") or "").upper(),
+            "provider": ((a.get("provider") or {}).get("title") or ""),
+            "facts": [{
+                "description": f.get("description"),
+                "sentiment": f.get("sentiment"),
+            } for f in (a.get("facts") or [])],
+        })
+    level = ""
+    for a in assessments:
+        if _RISK_ORDER.get(a["risk_level"], -1) > _RISK_ORDER.get(level, -1):
+            level = a["risk_level"]
+    return {
+        "risk_level": level,
+        # Shopify's own aggregate call: ACCEPT / INVESTIGATE / CANCEL / NONE.
+        "risk_recommendation": (risk.get("recommendation") or "").upper(),
+        "risk_assessments": assessments,
+    }
+
+
 def _money(money_set) -> str:
     """Pull the shop-currency amount out of a GraphQL MoneyBag, or "0"."""
     return ((money_set or {}).get("shopMoney") or {}).get("amount") or "0"
@@ -202,30 +241,7 @@ def _order_node_to_rest_shape(node: dict) -> dict:
             "line_items": fulfillment_line_items,
         })
 
-    # Shopify grades an order per fraud provider AND gives its own aggregate
-    # recommendation. Both are kept: the worst single assessment wins for the
-    # level, because one provider calling an order HIGH is the whole point of
-    # the flag even when another says LOW.
-    risk = node.get("risk") or {}
-    risk_assessments = []
-    for a in (risk.get("assessments") or []):
-        risk_assessments.append({
-            "risk_level": (a.get("riskLevel") or "").upper(),
-            "provider": ((a.get("provider") or {}).get("title") or ""),
-            "facts": [{
-                "description": f.get("description"),
-                "sentiment": f.get("sentiment"),
-            } for f in (a.get("facts") or [])],
-        })
-    # PENDING means "not assessed yet", not a severity, so it ranks below
-    # every real verdict -- an order with one PENDING and one HIGH is HIGH.
-    # It still beats "" so a wholly-unassessed order reads as PENDING rather
-    # than blank, which would look like a clean order that had been checked.
-    _RISK_ORDER = {"PENDING": 0, "NONE": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4}
-    risk_level = ""
-    for a in risk_assessments:
-        if _RISK_ORDER.get(a["risk_level"], -1) > _RISK_ORDER.get(risk_level, -1):
-            risk_level = a["risk_level"]
+    risk = _risk_from_node(node.get("risk"))
 
     return {
         "id": node.get("legacyResourceId"),
@@ -233,10 +249,9 @@ def _order_node_to_rest_shape(node: dict) -> dict:
         "name": node.get("name"),
         "confirmation_number": node.get("confirmationNumber") or "",
         "test": bool(node.get("test")),
-        "risk_level": risk_level,
-        # Shopify's own aggregate call: ACCEPT / INVESTIGATE / CANCEL / NONE.
-        "risk_recommendation": (risk.get("recommendation") or "").upper(),
-        "risk_assessments": risk_assessments,
+        "risk_level": risk["risk_level"],
+        "risk_recommendation": risk["risk_recommendation"],
+        "risk_assessments": risk["risk_assessments"],
         "customer": {
             "id": customer.get("legacyResourceId"),
             "gid": customer.get("id"),

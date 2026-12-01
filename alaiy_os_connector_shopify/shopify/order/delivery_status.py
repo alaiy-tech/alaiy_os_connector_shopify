@@ -471,6 +471,14 @@ query($ids: [ID!]!) {
       lineItems(first: 250) {
         nodes { quantity currentQuantity }
       }
+      risk {
+        recommendation
+        assessments {
+          riskLevel
+          provider { title }
+          facts { description sentiment }
+        }
+      }
     }
   }
 }
@@ -567,6 +575,43 @@ def _every_line_removed(node):
     return all((line.get("currentQuantity") or 0) <= 0 for line in nodes)
 
 
+def _sync_risk(node, by_legacy_id, summary):
+    """Record Shopify's fraud verdict on the Sales Order, and keep it current.
+
+    The order is created by the orders/create webhook, whose payload has no risk
+    block, and the pull that does carry it skips an order that already exists. So an
+    order created by webhook -- the normal case -- never had a verdict stored, and
+    the fraud hold, which reads it, never saw a risky order. Shopify also assesses an
+    order after creating it, so a verdict can change from PENDING or LOW to HIGH; the
+    latest one is always written, since it is Shopify's fact and not a decision.
+
+    A direct field write, like the financial status above. An order Shopify has not
+    assessed at all is left alone.
+    """
+    if "risk" not in node:
+        return
+    so_name = by_legacy_id.get(str(node.get("legacyResourceId") or ""))
+    if not so_name or not frappe.db.has_column("Sales Order", "sh_risk_level"):
+        return
+    from alaiy_os_connector_shopify.shopify.order.utils import _format_risk_detail, _risk_from_node
+
+    risk = _risk_from_node(node.get("risk"))
+    if not risk["risk_level"] and not risk["risk_recommendation"]:
+        return
+    current = frappe.db.get_value(
+        "Sales Order", so_name, ["sh_risk_level", "sh_risk_recommendation"], as_dict=True) or {}
+    if ((current.get("sh_risk_level") or "") == risk["risk_level"]
+            and (current.get("sh_risk_recommendation") or "") == risk["risk_recommendation"]):
+        return
+    frappe.db.set_value("Sales Order", so_name, {
+        "sh_risk_level": risk["risk_level"],
+        "sh_risk_recommendation": risk["risk_recommendation"],
+        "sh_risk_detail": _format_risk_detail(risk["risk_assessments"]),
+    }, update_modified=False)
+    frappe.db.commit()  # nosemgrep -- each order is independent; one bad row must not roll back the batch
+    summary["risk_updated"] = summary.get("risk_updated", 0) + 1
+
+
 def _sync_financial_status(node, by_legacy_id, summary):
     """Bring Sales Order.sh_financial_status in line with Shopify.
 
@@ -620,7 +665,7 @@ def _sync_order_status_for(connection_name, limit=None):
 
     open_orders = _open_shopify_orders(limit, connection_name)
     summary = {"ok": True, "checked": len(open_orders), "cancelled": 0, "failed": 0,
-               "financial_status_updated": 0, "refunds_found": 0}
+               "financial_status_updated": 0, "refunds_found": 0, "risk_updated": 0}
     if not open_orders:
         return summary
 
@@ -658,6 +703,7 @@ def _sync_order_status_for(connection_name, limit=None):
             # admin Returns page keys off exactly that field, so those
             # orders were refunded on Shopify and absent from Returns here.
             _sync_financial_status(node, by_legacy_id, summary)
+            _sync_risk(node, by_legacy_id, summary)
 
             reason = _finished_on_shopify(node)
             if not reason:
