@@ -26,6 +26,33 @@ def _final_status(processed, failed):
     """A run where every item failed is "failed"; partial failures stay "success"."""
     return run_status(processed, failed, 0)
 
+
+# Rows a run names one by one; the rest are counted. A store with many oversold items
+# would otherwise fill the log with the same lines on every run.
+_SKIPPED_SAMPLE = 20
+
+
+def _skipped_lines(skipped):
+    """Log lines saying which items a stock pull left alone, and why.
+
+    A pull leaves an item out when Shopify reports a negative quantity (an oversold
+    item) or the item is disabled. Left unsaid, that item simply never matches Shopify
+    and nothing shows it. skipped is [(item_code, reason), ...] as apply_pulled_stock
+    returns it; the reason before its first colon groups the summary.
+    """
+    if not skipped:
+        return []
+    reasons = {}
+    for _item, reason in skipped:
+        key = str(reason).split(":")[0].strip() or "no reason given"
+        reasons[key] = reasons.get(key, 0) + 1
+    summary = ", ".join(f"{n} {reason}" for reason, n in sorted(reasons.items(), key=lambda kv: -kv[1]))
+    lines = [f"{len(skipped)} item(s) were left alone and do not match Shopify: {summary}."]
+    lines += [f"{item}: {reason}" for item, reason in skipped[:_SKIPPED_SAMPLE]]
+    if len(skipped) > _SKIPPED_SAMPLE:
+        lines.append(f"... and {len(skipped) - _SKIPPED_SAMPLE} more.")
+    return lines
+
 # includeLegacy: Shopify leaves out the locations that belong to a fulfillment
 # service (an app, or Shopify Collective) unless asked. Their stock still
 # arrives in inventory updates, so without them every such line is reported as
@@ -1240,10 +1267,13 @@ def scheduled_pull_linked_items(connection=None, trigger="scheduled", log_name=N
 
     try:
         result = pull_stock_for_items(item_codes, connection=connection)
+        skipped = (result.get("applied") or {}).get("skipped") or []
         log.status = "success"
         log.items_processed = result.get("checked") or 0
         log.items_created = len((result.get("applied") or {}).get("reconciliations") or [])
-        log.items_failed = len(result.get("unmapped") or [])
+        # An item left alone because Shopify reports it negative or it is disabled is
+        # as unsynced as one at a location with no warehouse, so it counts here too.
+        log.items_failed = len(result.get("unmapped") or []) + len(skipped)
         log.finished_at = now_datetime()
         # One line per real change -- old qty -> new qty, same as what the
         # underlying Stock Reconciliation records, but visible here without
@@ -1255,6 +1285,8 @@ def scheduled_pull_linked_items(connection=None, trigger="scheduled", log_name=N
                 log,
                 f"{c['item_code']} @ {c['warehouse']}: {c.get('old_qty', '?')} -> {c['qty']}",
             )
+        for line in _skipped_lines(skipped):
+            _append_log(log, line)
         log.save(ignore_permissions=True)
         frappe.db.commit()
         return result
@@ -1514,7 +1546,7 @@ def _finish_reconcile_log(log, summary):
             "No warehouse mapping for Shopify location(s): "
             + ", ".join(str(x) for x in summary["unmapped_locations"])
         ))
-    if skipped_rows:
-        _append_log(log, f"{len(skipped_rows)} row(s) were rejected by their Stock Reconciliation.")
+    for line in _skipped_lines(skipped_rows):
+        _append_log(log, line)
     log.save(ignore_permissions=True)
     frappe.db.commit()  # nosemgrep -- closes the run record; nothing follows it in this job
