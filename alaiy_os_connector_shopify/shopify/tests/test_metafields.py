@@ -66,3 +66,60 @@ class TestBuildMetafieldsInput(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestShopifyKeyTranslation(unittest.TestCase):
+    """An attribute whose Shopify definition is keyed differently is pushed under
+    the definition's key, and read back under the attribute's own."""
+
+    SPEC = {"shopify_metafield_keys": {"size": "size_", "color_and_clarity": "color_clarity"}}
+
+    def _with_matrix(self):
+        from unittest.mock import patch
+        return patch(
+            "alaiy_os_connector_shopify.listing.matrix.load", return_value=self.SPEC)
+
+    def test_push_uses_the_shopify_key(self):
+        listing = SimpleNamespace(metafields=[
+            _row(key="size", value="6"), _row(key="material", value="Gold"),
+        ])
+        with self._with_matrix():
+            rows = build_metafields_input(listing, "gid://shopify/Product/1")
+        self.assertEqual([r["key"] for r in rows], ["size_", "material"])
+
+    def test_only_the_attribute_namespace_is_translated(self):
+        listing = SimpleNamespace(metafields=[_row(namespace="other", key="size", value="6")])
+        with self._with_matrix():
+            rows = build_metafields_input(listing, "gid://shopify/Product/1")
+        self.assertEqual([r["key"] for r in rows], ["size"])
+
+    def test_a_row_already_under_the_shopify_key_does_not_repeat_the_target(self):
+        listing = SimpleNamespace(metafields=[
+            _row(key="size_", value="5"), _row(key="size", value="6"),
+        ])
+        with self._with_matrix():
+            rows = build_metafields_input(listing, "gid://shopify/Product/1")
+        self.assertEqual([(r["key"], r["value"]) for r in rows], [("size_", "6")])
+
+    def test_import_maps_back_and_drops_the_undefined_leftover(self):
+        from alaiy_os_connector_shopify.shopify.product.metafields import sync_listing_metafields
+
+        class Listing:
+            def __init__(self):
+                self.metafields = []
+
+            def set(self, _field, value):
+                self.metafields = value
+
+            def append(self, _field, row):
+                self.metafields.append(row)
+
+        listing = Listing()
+        nodes = [
+            {"namespace": "custom", "key": "size_", "value": "6", "type": "single_line_text_field"},
+            {"namespace": "custom", "key": "size", "value": "6", "type": "single_line_text_field"},
+            {"namespace": "custom", "key": "material", "value": "Gold", "type": "single_line_text_field"},
+        ]
+        with self._with_matrix():
+            sync_listing_metafields(listing, nodes)
+        self.assertEqual([r["key"] for r in listing.metafields], ["size", "material"])
