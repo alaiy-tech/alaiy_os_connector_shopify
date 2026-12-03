@@ -56,22 +56,43 @@ def all_metafields_of(product_node: dict, client, product_gid: str = None) -> li
     return nodes
 
 
+def _attribute_namespace():
+    from alaiy_os_connector_shopify.listing.handlers import ATTRIBUTE_NAMESPACE
+    return ATTRIBUTE_NAMESPACE
+
+
 def sync_listing_metafields(listing, metafield_nodes: list):
     """
     Replace the Listing's metafields child table with the current Shopify
     state -- full replace, not merge, since Shopify is the source of truth
     for what metafields currently exist (a deleted-on-Shopify metafield
     should disappear here too, not linger as a stale row).
+
+    An attribute's Shopify key can differ from its own (see matrix.shopify_key),
+    so the table always holds the attribute's key and the translation happens
+    only at this boundary and in build_metafields_input. An undefined metafield
+    that happens to carry an attribute's own key is skipped: it is a leftover
+    from before the keys were translated, and keeping it would put two rows on
+    one attribute.
     """
     if metafield_nodes is None:
         return
+    from alaiy_os_connector_shopify.listing import matrix
+
+    namespace = _attribute_namespace()
+    translated = set((matrix.load() or {}).get("shopify_metafield_keys", {}))
     listing.set("metafields", [])
     for node in metafield_nodes:
         if not node.get("namespace") or not node.get("key"):
             continue
+        key = node["key"]
+        if node["namespace"] == namespace:
+            if key in translated and matrix.shopify_key(key) != key:
+                continue
+            key = matrix.attribute_key(key)
         listing.append("metafields", {
             "namespace": node["namespace"],
-            "key": node["key"],
+            "key": key,
             "type": node.get("type") or "",
             "value": node.get("value") or "",
         })
@@ -87,17 +108,28 @@ def build_metafields_input(listing, product_gid: str) -> list:
     its batch along with it (confirmed live -- 27 otherwise-valid
     metafields on a product silently stopped updating because 2 rows in
     the same batch had gone blank upstream)."""
-    return [
-        {
+    from alaiy_os_connector_shopify.listing import matrix
+
+    namespace = _attribute_namespace()
+    translated = set((matrix.load() or {}).get("shopify_metafield_keys", {}))
+    by_target = {}
+    for row in (listing.metafields or []):
+        if not (row.namespace and row.key and row.value):
+            continue
+        key = matrix.shopify_key(row.key) if row.namespace == namespace else row.key
+        # A row already stored under the Shopify key (imported before keys were
+        # translated) and the attribute's own row would both target one metafield,
+        # and one repeated target fails the whole batch. The attribute's own row wins.
+        if (row.namespace, key) in by_target and row.key not in translated:
+            continue
+        by_target[(row.namespace, key)] = {
             "ownerId": product_gid,
             "namespace": row.namespace,
-            "key": row.key,
+            "key": key,
             "type": row.type or "single_line_text_field",
             "value": row.value,
         }
-        for row in (listing.metafields or [])
-        if row.namespace and row.key and row.value
-    ]
+    return list(by_target.values())
 
 
 _METAFIELDS_SET_BATCH_LIMIT = 25  # Shopify's own cap on metafieldsSet's input array

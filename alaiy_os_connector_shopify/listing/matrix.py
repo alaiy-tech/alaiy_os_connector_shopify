@@ -155,6 +155,30 @@ def mandatory(profile, product_type=None, title=None, attributes=None):
     return fn(profile, **context)
 
 
+def shopify_key(key):
+    """
+    The key this attribute is stored under on Shopify, which is `key` itself unless
+    the client's matrix says otherwise.
+
+    A store's metafield definitions are named by hand, so an attribute's key and its
+    definition's key can differ (`size` against a definition keyed `size_`). A value
+    pushed under the attribute's own key is accepted but lands on an undefined
+    metafield, so the box the definition drives stays empty. The client lists only
+    the keys that differ, as `shopify_metafield_keys: {attribute_key: shopify_key}`.
+    """
+    spec = load()
+    return ((spec or {}).get("shopify_metafield_keys") or {}).get(key, key)
+
+
+def attribute_key(key):
+    """The inverse of `shopify_key`: the attribute a Shopify metafield key feeds."""
+    spec = load()
+    for attribute, shopify in ((spec or {}).get("shopify_metafield_keys") or {}).items():
+        if shopify == key:
+            return attribute
+    return key
+
+
 def applicable(profile):
     """
     The set of attribute keys this profile is allowed to carry, or None when the
