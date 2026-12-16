@@ -512,7 +512,7 @@ def recompose(cutout, spec):
     """
     image = Image.open(io.BytesIO(cutout))
     image.load()
-    frame, cut = _read_framing(image)
+    frame, cut = _read_framing(cutout)
     product = image.convert("RGBA")
     return _encode(_compose(product, frame or product.size, spec, cut))
 
@@ -594,14 +594,19 @@ def _framing(frame, cut):
     return info
 
 
-def _read_framing(image):
-    """(frame size or None, cut sides) as `_framing` recorded them on a cutout."""
+def _read_framing(cutout):
+    """(frame size or None, cut sides) as `_framing` recorded them on a cutout's
+    bytes. Read through the image store, which keeps the text when it stores the
+    cutout as WebP rather than PNG."""
+    from alaiy_os import image_store
+
+    text = image_store.text_of(cutout)
     try:
-        width, height = (int(v) for v in image.info[_FRAME_KEY].split(","))
+        width, height = (int(v) for v in text[_FRAME_KEY].split(","))
     except (KeyError, ValueError):
         return None, frozenset()
     sides = {"left", "top", "right", "bottom"}
-    cut = frozenset(s for s in (image.info.get(_CUT_KEY) or "").split(",") if s in sides)
+    cut = frozenset(s for s in (text.get(_CUT_KEY) or "").split(",") if s in sides)
     return (width, height), cut
 
 

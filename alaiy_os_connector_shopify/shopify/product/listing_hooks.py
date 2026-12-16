@@ -8,6 +8,8 @@ Item.sync_to_shopify-driven item_hooks.on_item_change): saving an enabled
 Listing pushes its product; disabling it archives; trashing it unlinks.
 """
 
+from contextlib import contextmanager
+
 import frappe
 
 from alaiy_os_connector_shopify.shopify.product import listing as listing_resolver
@@ -136,6 +138,77 @@ def _adopt_current_state(doc):
     except Exception:
         frappe.db.set_value("Shopify Product Listing", doc.name, "is_enabled", 0)
         raise
+
+
+@contextmanager
+def addresses_moving(rows):
+    """Keep products that are in sync with Shopify in sync while only their stored
+    file addresses change inside the block.
+
+    `rows` are the (table, column, row name) places the caller is about to rewrite.
+    A moved file is the same picture at a new address, but the push fingerprint is
+    built from addresses, so without this the hourly sweep would send every product
+    whose photo moved as a full productSet. A product whose fingerprint did not
+    match before the block has a real edit waiting and is left to push as usual.
+
+    The new fingerprint is written without committing, so it lands in the same
+    commit as the caller's rewrite: a sweep can never see one without the other.
+    """
+    steady = []
+    for item_name in _products_reading(rows):
+        entity, current = _push_state(item_name)
+        if entity and entity.erpnext_fingerprint == current:
+            steady.append((item_name, entity.name))
+    yield
+    from alaiy_os_connector_shopify.shopify.sync_engine import entities
+
+    for item_name, entity_name in steady:
+        _, current = _push_state(item_name)
+        frappe.db.set_value(
+            entities.DOCTYPE, entity_name, "erpnext_fingerprint", current, update_modified=False
+        )
+
+
+def _push_state(item_name):
+    """(stored pairing, fingerprint of what a push would send now) for a template
+    Item with a Listing; (None, None) when it has no Listing or was never pushed."""
+    from alaiy_os_connector_shopify.shopify.sync_engine import entities, fingerprint
+    from alaiy_os_connector_shopify.shopify.product.canonical import _product_canonical
+    from alaiy_os_connector_shopify.shopify.product.export import _variants_of
+
+    listing = listing_resolver.get_listing(item_name)
+    if not listing:
+        return None, None
+    item = frappe.get_doc("Item", item_name)
+    conn = item.get("sh_shopify_connection") or listing.get("connection")
+    settings = connections.resolve(conn) if conn else connections.enabled_connection()
+    if not settings:
+        return None, None
+    entity = entities.get_by_erpnext("product", "Item", item_name, connection=settings)
+    if not entity or not entity.erpnext_fingerprint:
+        return None, None
+    canonical = _product_canonical(item, _variants_of(item), settings, listing)
+    return entity, fingerprint.fingerprint(canonical)
+
+
+def _products_reading(rows):
+    """Template Items whose push reads any of these rows. A Listing and its image
+    and variant rows belong to the Listing's Item; an Item's image and slideshow
+    feed the push when its Listing has no image rows of its own."""
+    items = set()
+    for table, _column, row_name in rows:
+        if table == "tabShopify Product Listing":
+            items.add(row_name)
+        elif table in ("tabShopify Listing Image", "tabShopify Listing Variant"):
+            items.update(frappe.db.sql_list(
+                f"select parent from `{table}` where name = %s", row_name))
+        elif table == "tabItem":
+            items.add(frappe.db.get_value("Item", row_name, "variant_of") or row_name)
+        elif table == "tabWebsite Slideshow Item" and frappe.get_meta("Item").has_field("slideshow"):
+            slideshow = frappe.db.get_value("Website Slideshow Item", row_name, "parent")
+            if slideshow:
+                items.update(frappe.get_all("Item", filters={"slideshow": slideshow}, pluck="name"))
+    return sorted(name for name in items if name)
 
 
 def check_adopt_on_enable():

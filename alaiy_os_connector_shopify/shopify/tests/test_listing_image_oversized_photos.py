@@ -59,7 +59,7 @@ class CutoutIsHeldToMaxSize(unittest.TestCase):
 		self.assertLessEqual(max(self.cutout.size), 400)
 
 	def test_recorded_frame_is_scaled_with_it(self):
-		self.assertEqual(image_style._read_framing(self.cutout)[0], (400, 400))
+		self.assertEqual(image_style._read_framing(self.result["cutout"])[0], (400, 400))
 
 	def test_recompose_still_matches_the_first_finish(self):
 		again = image_style.recompose(self.result["cutout"], STYLE)
@@ -68,8 +68,7 @@ class CutoutIsHeldToMaxSize(unittest.TestCase):
 
 	def test_a_photo_within_max_size_keeps_its_resolution(self):
 		result = image_style.apply_finish(_png(_photo((300, 300), (60, 40, 239, 269))), STYLE)
-		cutout = Image.open(io.BytesIO(result["cutout"]))
-		self.assertEqual(image_style._read_framing(cutout)[0], (300, 300))
+		self.assertEqual(image_style._read_framing(result["cutout"])[0], (300, 300))
 
 
 class OneFailedSaveFailsOnePhoto(unittest.TestCase):
