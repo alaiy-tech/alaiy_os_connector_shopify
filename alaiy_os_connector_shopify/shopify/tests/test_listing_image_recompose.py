@@ -75,13 +75,21 @@ def _margins(image):
 
 class FramingIsRecorded(unittest.TestCase):
 	def test_frame_and_cut_sides_ride_in_the_cutout(self):
-		cutout = Image.open(io.BytesIO(_finish(_strap())["cutout"]))
+		cutout = _finish(_strap())["cutout"]
 		self.assertEqual(image_style._read_framing(cutout), ((400, 600), {"top", "bottom"}))
+
+	def test_framing_survives_the_image_store_saving_the_cutout_as_webp(self):
+		from alaiy_os import image_store
+
+		cutout = _finish(_strap())["cutout"]
+		_, stored, media_type = image_store.compact("listing-cutout-x.png", cutout, "image/png")
+		self.assertEqual(media_type, "image/webp")
+		self.assertEqual(image_style._read_framing(stored), ((400, 600), {"top", "bottom"}))
 
 	def test_a_cutout_without_framing_reads_as_none(self):
 		buf = io.BytesIO()
 		Image.new("RGBA", (10, 10), PIECE + (255,)).save(buf, "PNG")
-		self.assertEqual(image_style._read_framing(Image.open(buf)), (None, frozenset()))
+		self.assertEqual(image_style._read_framing(buf.getvalue()), (None, frozenset()))
 
 
 class RecomposeIsTheFirstFinish(unittest.TestCase):
