@@ -43,14 +43,13 @@ def _download_to_file(url: str, doctype: str, name: str) -> str:
     to skip or log.
 
     Fetches the bytes via requests (already a hard dependency, used the same
-    way in graphql_client.py) and saves through save_file, a stable public
-    Frappe API -- frappe.integrations.utils.download_file was removed/renamed
+    way in graphql_client.py) and inserts a File, a stable public Frappe API --
+    frappe.integrations.utils.download_file was removed/renamed
     in this Frappe version (confirmed live: ImportError on every image, so
     image sync was silently 100% broken), and internal module paths can move
     again.
     """
     import requests
-    from frappe.utils.file_manager import save_file
 
     resp = requests.get(url, timeout=30)
     resp.raise_for_status()
@@ -61,7 +60,7 @@ def _download_to_file(url: str, doctype: str, name: str) -> str:
     # import over just its image. Truncate the stem, keep the real extension.
     #
     # Leaving real headroom (100, not 140) rather than an exact-fit cut --
-    # confirmed live, save_file appends its own collision-avoidance suffix
+    # confirmed live, Frappe appends its own collision-avoidance suffix
     # (e.g. "...282b") to a filename that already exists as a File, and an
     # exact-140 truncation left zero room for that, crashing on the SECOND
     # image to ever collide on the same truncated stem.
@@ -72,7 +71,18 @@ def _download_to_file(url: str, doctype: str, name: str) -> str:
             filename = stem[: _FILENAME_MAX_LENGTH - len(ext) - 1] + dot + ext
         else:
             filename = filename[:_FILENAME_MAX_LENGTH]
-    return save_file(filename, resp.content, doctype, name, is_private=0).file_url
+    # Inserted directly, not through frappe.utils.file_manager.save_file: that helper
+    # writes the bytes to disk and then inserts a File whose own insert writes them
+    # again under a suffixed name, leaving a second copy nothing points to.
+    file = frappe.get_doc({
+        "doctype": "File",
+        "file_name": filename,
+        "attached_to_doctype": doctype,
+        "attached_to_name": name,
+        "content": resp.content,
+        "is_private": 0,
+    })
+    return file.insert(ignore_permissions=True).file_url
 
 
 def _set_item_image(item_code: str, image_url: str):
