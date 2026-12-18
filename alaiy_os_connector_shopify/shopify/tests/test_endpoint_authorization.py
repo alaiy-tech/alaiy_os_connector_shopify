@@ -51,6 +51,14 @@ EXEMPT = {
     # Returns one boolean -- whether the OAuth app is configured on this
     # site -- with no store name, no secret, no write. Nothing to authorise.
     "is_configured",
+    # Shopify's privacy webhooks and the uninstall notice: no session, signed
+    # with the app's own secret, which _signature_is_valid checks before
+    # anything else and answers 401 without.
+    "receive",
+    # The page inside the Shopify admin: no session on this site, the caller is proved by Shopify's ID token, which
+    # id_token.verify_id_token checks (signature, expiry, audience, issuer, destination) before any store is read,
+    # and the answer is only about the store the token names.
+    "open_app",
 }
 
 

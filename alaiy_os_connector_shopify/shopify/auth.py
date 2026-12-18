@@ -142,6 +142,13 @@ def refresh_and_store_access_token(connection=None) -> str:
     """
     settings = connections.for_write(connection)
 
+    # A store connected through Connect to Shopify holds a refresh token, not a Client ID and
+    # Secret of its own: the site's app credentials do the exchange.
+    if settings.get("sh_auth_method") == "OAuth":
+        from alaiy_os_connector_shopify.shopify.oauth import refresh_oauth_token
+
+        return refresh_oauth_token(settings)
+
     shop_url = (settings.sh_shop_url or "").strip().rstrip("/")
     if not shop_url.startswith("http"):
         shop_url = f"https://{shop_url}"
