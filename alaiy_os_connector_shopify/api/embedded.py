@@ -37,7 +37,7 @@ def _install(shop: str, id_token: str):
 # allow_guest: the request comes from inside Shopify's admin with no session on this site. The ID token in the body
 # is what identifies the caller, and it is sent in the body because an Authorization header would be read by the
 # framework as an API login. A POST, so the answer is never cached.
-@frappe.whitelist(allow_guest=True, methods=["POST"])
+@frappe.whitelist(allow_guest=True, methods=["POST"])  # nosemgrep: frapsec-guest-accessible -- verify_id_token below rejects anything but a current ID token signed with the app secret; it returns only the shop the token names and a boolean
 def open_app(id_token: str = None):
     """What the seller sees when the app opens in their admin: the store is installed (its access token kept on
     the first open) and connected. Only ever about the store the ID token names."""

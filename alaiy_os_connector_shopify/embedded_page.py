@@ -18,7 +18,9 @@ class ShopifyAppPage(BaseRenderer):
         return self.path == "shopify-app" and oauth_configured()
 
     def render(self):
-        html = frappe.render_template(
+        # A fixed template shipped with this app; the one value it receives is the app's public key from the site
+        # configuration, which the template escapes.
+        html = frappe.render_template(  # nosemgrep: frapsec-ssti -- fixed template path, no user input reaches it
             "alaiy_os_connector_shopify/templates/shopify_app.html", {"client_id": _app_client_id()}
         )
         return self.build_response(html, headers={"Content-Security-Policy": FRAME_ANCESTORS})

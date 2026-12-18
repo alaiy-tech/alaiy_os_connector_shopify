@@ -53,11 +53,14 @@ class TestExpiringTokens(unittest.TestCase):
         connection = mock.Mock(doctype="Shopify Connection", sh_shop_url="shop.myshopify.com")
         connection.name = "shop"
         reply = _response(200, {"access_token": "new", "expires_in": 3600, "refresh_token": "next"})
+        order = []
         with _conf(shopify_oauth_client_id="id", shopify_oauth_client_secret=SECRET), \
                 mock.patch("frappe.utils.password.get_decrypted_password", return_value="old"), \
-                mock.patch("frappe.utils.password.set_encrypted_password") as keep, \
-                mock.patch("alaiy_os_connector_shopify.shopify.auth.store_access_token") as store, \
-                mock.patch.object(frappe.db, "commit"), \
+                mock.patch("frappe.utils.password.set_encrypted_password",
+                           side_effect=lambda *a: order.append("refresh token")) as keep, \
+                mock.patch("alaiy_os_connector_shopify.shopify.auth.store_access_token",
+                           side_effect=lambda *a, **k: order.append("access token")) as store, \
+                mock.patch.object(frappe.db, "commit") as commit, \
                 mock.patch.object(oauth.requests, "post", return_value=reply) as post:
             token = oauth.refresh_oauth_token(connection)
         body = post.call_args.kwargs["json"]
@@ -65,6 +68,9 @@ class TestExpiringTokens(unittest.TestCase):
         self.assertEqual(token, "new")
         store.assert_called_once_with(connection, "new", expires_in=3600)
         keep.assert_called_once_with("Shopify Connection", "shop", "next", "sh_refresh_token")
+        # store_access_token commits, so the refresh token must already be written when it runs.
+        self.assertEqual(order, ["refresh token", "access token"])
+        commit.assert_not_called()
 
     def test_a_refused_refresh_marks_the_store_for_reconnecting(self):
         connection = mock.Mock(doctype="Shopify Connection", sh_shop_url="shop.myshopify.com")
@@ -151,8 +157,9 @@ class TestPrivacyWebhooks(unittest.TestCase):
 
     def test_the_task_names_ids_and_carries_no_personal_details(self):
         payload = {"customer": {"id": 7, "email": "person@example.com", "phone": "555"}, "orders_to_redact": [1, 2]}
-        with mock.patch.object(frappe, "get_doc") as get_doc, mock.patch.object(frappe.db, "commit"):
+        with mock.patch.object(frappe, "get_doc") as get_doc, mock.patch.object(frappe.db, "commit") as commit:
             compliance._write_task("customers/redact", "shop.myshopify.com", payload, None)
+        commit.assert_not_called()   # the background job commits when it returns
         description = get_doc.call_args.args[0]["description"]
         self.assertIn("Customer id: 7", description)
         self.assertIn("Order ids: 1, 2", description)
@@ -161,8 +168,9 @@ class TestPrivacyWebhooks(unittest.TestCase):
 
     def test_an_uninstall_disables_the_connection(self):
         connection = mock.Mock()
-        with mock.patch.object(frappe.db, "commit"):
+        with mock.patch.object(frappe.db, "commit") as commit:
             compliance._handle_uninstall(connection)
+        commit.assert_not_called()
         self.assertEqual(connection.db_set.call_args.args[0]["is_enabled"], 0)
 
 

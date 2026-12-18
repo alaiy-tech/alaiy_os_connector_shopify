@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <!-- The key's meta tag and App Bridge's script come first: App Bridge reads the key when its script runs. -->
-  <meta name="shopify-api-key" content="{{ client_id }}">
+  <meta name="shopify-api-key" content="{{ client_id | e }}">
   <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Shopify connection</title>

@@ -318,10 +318,12 @@ def refresh_oauth_token(connection) -> str:
         raise RuntimeError(f"Shopify token refresh failed (HTTP {resp.status_code}).")
 
     result = _token_result(resp.json())
-    store_access_token(connection, result["access_token"], expires_in=result["expires_in"])
+    # The new refresh token is written before the access token because store_access_token commits: that commit
+    # keeps both. Shopify has already retired the old refresh token, so losing the new one to a later rollback
+    # would leave the store unable to refresh again.
     if result["refresh_token"]:
         set_encrypted_password(connection.doctype, connection.name, result["refresh_token"], "sh_refresh_token")
-        frappe.db.commit()
+    store_access_token(connection, result["access_token"], expires_in=result["expires_in"])
     return result["access_token"]
 
 
@@ -329,7 +331,9 @@ def _needs_reconnect(connection) -> None:
     connection.db_set(
         {"last_status": "error", "last_status_message": RECONNECT_MESSAGE[:140]}, update_modified=False
     )
-    frappe.db.commit()
+    # Committed here because the caller raises straight after: the sync or job that called this rolls back, and the
+    # marker is what tells the seller the store needs reconnecting.
+    frappe.db.commit()  # nosemgrep: frapsec-manual-commit
 
 
 def fetch_shop_identity(shop: str, access_token: str) -> dict:
@@ -405,10 +409,11 @@ def upsert_oauth_connection(
     # Through the same encrypted path shopify/auth.py uses for a
     # client_credentials token -- straight to __Auth, not the plain column.
     from alaiy_os_connector_shopify.shopify.auth import store_access_token
-    store_access_token(conn, access_token, expires_in=expires_in)
+
+    # The refresh token is written first because store_access_token commits, and that commit keeps both.
     if refresh_token:
         from frappe.utils.password import set_encrypted_password
 
         set_encrypted_password(conn.doctype, conn.name, refresh_token, "sh_refresh_token")
-        frappe.db.commit()
+    store_access_token(conn, access_token, expires_in=expires_in)
     return conn

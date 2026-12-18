@@ -37,7 +37,7 @@ def _signature_is_valid(raw_body: bytes, received: str) -> bool:
     return hmac.compare_digest(digest.decode("utf-8"), received)
 
 
-@frappe.whitelist(allow_guest=True)  # Shopify calls it with no session; the signature is the authentication
+@frappe.whitelist(allow_guest=True)  # nosemgrep: frapsec-guest-accessible -- Shopify calls it with no session; the HMAC of the raw body under the app secret is the authentication, it is checked before anything else, and it fails closed
 def receive():
     request = frappe.request
     topic = request.headers.get("X-Shopify-Topic", "")
@@ -70,6 +70,8 @@ def receive():
 
 
 def handle(topic: str, shop: str, payload: dict) -> None:
+    """Runs as a background job, which commits when it returns and rolls back if it raises: nothing below
+    commits by hand."""
     connection = connections.by_shop(shop) if shop else None
     if topic == UNINSTALL_TOPIC:
         _handle_uninstall(connection)
@@ -89,7 +91,6 @@ def _handle_uninstall(connection) -> None:
         },
         update_modified=False,
     )
-    frappe.db.commit()
 
 
 _TASK_TEXT = {
@@ -119,5 +120,6 @@ def _write_task(topic: str, shop: str, payload: dict, connection) -> None:
     if connection is not None:
         task["reference_type"] = "Shopify Connection"
         task["reference_name"] = connection.name
-    frappe.get_doc(task).insert(ignore_permissions=True)
-    frappe.db.commit()
+    # The job runs as the guest that Shopify's request was, who may not create a ToDo. The request was verified
+    # against the app secret, and the task carries ids only, assigned to the administrator.
+    frappe.get_doc(task).insert(ignore_permissions=True)  # nosemgrep: frapsec-ignore-permissions -- background job for a signature-verified webhook, see above
