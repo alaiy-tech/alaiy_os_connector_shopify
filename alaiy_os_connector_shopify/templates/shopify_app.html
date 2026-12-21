@@ -28,13 +28,19 @@
     var message = document.getElementById("message");
     try {
       var token = await shopify.idToken();
-      var reply = await fetch("/api/method/alaiy_os_connector_shopify.api.embedded.open_app", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id_token: token })
+      // XMLHttpRequest, not fetch: App Bridge adds an Authorization header to every fetch to this domain, and the
+      // framework would read it as an API login and refuse the request. The ID token travels in the body instead.
+      var data = await new Promise(function (resolve, reject) {
+        var request = new XMLHttpRequest();
+        request.open("POST", "/api/method/alaiy_os_connector_shopify.api.embedded.open_app");
+        request.setRequestHeader("Content-Type", "application/json");
+        request.onload = function () {
+          if (request.status !== 200) return reject(new Error("status " + request.status));
+          try { resolve(JSON.parse(request.responseText).message); } catch (e) { reject(e); }
+        };
+        request.onerror = function () { reject(new Error("network")); };
+        request.send(JSON.stringify({ id_token: token }));
       });
-      if (!reply.ok) throw new Error("status " + reply.status);
-      var data = (await reply.json()).message;
       document.getElementById("shop").textContent = data.shop;
       document.getElementById("state").hidden = false;
       message.textContent = "The app is installed and your store is connected.";
