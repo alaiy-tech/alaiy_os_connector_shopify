@@ -75,6 +75,19 @@ class TestActions(unittest.TestCase):
 	def test_every_permission_belongs_to_a_change(self):
 		self.assertLessEqual(set(actions.NEEDS), set(actions.ACTIONS))
 
+	def test_a_variant_without_a_sku_is_found_by_its_id(self):
+		variant = {"id": "gid://shopify/ProductVariant/7", "sku": "", "price": "1.00",
+			"product": {"id": "p1", "title": "Board"}}
+		asked = []
+
+		def store(query, variables):
+			asked.append(variables)
+			return {"productVariants": {"nodes": [variant]}}
+
+		summary = actions.plan_with(store, "set_price", {"sku": variant["id"], "price": "2"})
+		self.assertEqual(asked, [{"q": "id:7"}])
+		self.assertIn("1.00 to 2.00", summary)
+
 
 if __name__ == "__main__":
 	unittest.main()
