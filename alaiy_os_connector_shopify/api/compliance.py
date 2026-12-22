@@ -20,6 +20,7 @@ import hmac
 import json
 
 import frappe
+from frappe.utils.password import remove_encrypted_password
 
 from alaiy_os_connector_shopify import connections
 
@@ -83,8 +84,11 @@ def _handle_uninstall(connection) -> None:
     """The seller removed the app: its token is gone, so stop syncing and say why."""
     if connection is None:
         return
+    # Shopify revokes the token. Keeping it would make a reinstall look connected and skip the new exchange.
+    remove_encrypted_password(connection.doctype, connection.name, "sh_access_token")
     connection.db_set(
         {
+            "sh_access_token": "",
             "is_enabled": 0,
             "last_status": "error",
             "last_status_message": "The app was uninstalled in Shopify. Reconnect the store to resume."[:140],
