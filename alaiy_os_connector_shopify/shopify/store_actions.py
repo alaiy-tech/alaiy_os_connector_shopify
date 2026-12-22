@@ -95,6 +95,9 @@ RETURN = """mutation Return($returnInput: ReturnInput!) {
  returnCreate(returnInput: $returnInput) { userErrors { field message } } }"""
 
 
+RETURN_REASONS = """query Reasons { returnReasonDefinitions(first: 100) { nodes { id handle deleted } } }"""
+
+
 ORDER_LINES = """query OrderLines($id: ID!) { order(id: $id) { lineItems(first: 100) { nodes {
  sku currentQuantity } } } }"""
 
@@ -544,10 +547,20 @@ def _create_return(execute, params):
 	if not lines or not 0 < quantity <= lines[0]["quantity"]:
 		have = lines[0]["quantity"] if lines else 0
 		raise ActionError(f"Order {order['name']} has {have} of SKU {sku} that can be returned.")
+	# Shopify requires a reason from its own list.
+	reasons = [r for r in execute(RETURN_REASONS, {})["returnReasonDefinitions"]["nodes"] if not r["deleted"]]
+	if not reasons:
+		raise ActionError("This store has no return reasons. Open the return in Shopify.")
+	reason = next((r for r in reasons if "other" in r["handle"]), reasons[0])
 	request = {
 		"orderId": order["id"],
 		"returnLineItems": [
-			{"fulfillmentLineItemId": lines[0]["fulfillmentLineItem"]["id"], "quantity": quantity}
+			{
+				"fulfillmentLineItemId": lines[0]["fulfillmentLineItem"]["id"],
+				"quantity": quantity,
+				"returnReasonDefinitionId": reason["id"],
+				"returnReasonNote": str(params.get("reason") or "Requested by the seller"),
+			}
 		],
 	}
 	return (
