@@ -117,7 +117,26 @@ def _maybe_refresh_token(settings):
     sync never has to hit (and recover from) an expired-token 401 first --
     ShopifyGraphQLClient's own retry-on-401 already guarantees correctness,
     this just avoids the wasted failed request.
+
+    A store connected through Connect to Shopify has a token that expires after an hour and no
+    interval setting: it is refreshed once it is within ten minutes of expiring.
     """
+    if settings.get("sh_auth_method") == "OAuth":
+        expires_at = settings.sh_token_expires_at
+        if expires_at and get_datetime(expires_at) > add_to_date(now_datetime(), minutes=10, as_datetime=True):
+            return
+        if not expires_at:
+            return  # a permanent token from before the change: nothing to refresh
+        from alaiy_os_connector_shopify.shopify.auth import refresh_and_store_access_token
+        try:
+            refresh_and_store_access_token(settings)
+        except Exception:
+            frappe.log_error(
+                title=f"Shopify: scheduled token refresh failed ({settings.name})"[:140],
+                message=frappe.get_traceback(),
+            )
+        return
+
     interval_minutes = _TOKEN_REFRESH_INTERVAL_MINUTES.get(
         settings.sh_token_refresh_interval or "Disabled")
     if not interval_minutes:

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- The key's meta tag and App Bridge's script come first: App Bridge reads the key when its script runs. -->
+  <meta name="shopify-api-key" content="{{ client_id | e }}">
+  <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shopify connection</title>
+  <style>
+    body { margin: 0; padding: 24px; font: 14px/1.5 system-ui, sans-serif; color: #0f172a; background: #fcfcfd; }
+    main { max-width: 560px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; padding: 24px; }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    p { margin: 0 0 16px; color: #475569; }
+    .state { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Shopify connection</h1>
+  <p id="message">Checking your store…</p>
+  <div class="state" id="state" hidden><span class="dot"></span><span id="shop"></span></div>
+</main>
+<script>
+  (async function () {
+    var message = document.getElementById("message");
+    try {
+      var token = await shopify.idToken();
+      // XMLHttpRequest, not fetch: App Bridge adds an Authorization header to every fetch to this domain, and the
+      // framework would read it as an API login and refuse the request. The ID token travels in the body instead.
+      var data = await new Promise(function (resolve, reject) {
+        var request = new XMLHttpRequest();
+        request.open("POST", "/api/method/alaiy_os_connector_shopify.api.embedded.open_app");
+        request.setRequestHeader("Content-Type", "application/json");
+        request.onload = function () {
+          if (request.status !== 200) return reject(new Error("status " + request.status));
+          try { resolve(JSON.parse(request.responseText).message); } catch (e) { reject(e); }
+        };
+        request.onerror = function () { reject(new Error("network")); };
+        request.send(JSON.stringify({ id_token: token }));
+      });
+      document.getElementById("shop").textContent = data.shop;
+      document.getElementById("state").hidden = false;
+      message.textContent = "The app is installed and your store is connected.";
+    } catch (e) {
+      message.textContent = "We could not load your store. Reload this page from your Shopify admin.";
+    }
+  })();
+</script>
+</body>
+</html>

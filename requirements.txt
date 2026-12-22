@@ -21,3 +21,8 @@ onnxruntime~=1.29
 # and should not rest on what a dependency happens to want.
 numpy>=2.3,<3
 scipy>=1.16.3,<2
+
+# Verifying the ID token the Shopify admin sends to the embedded app page
+# (shopify/id_token.py). Frappe already pins the same major, so this is declared
+# rather than installed: it is a real import of ours.
+PyJWT>=2,<3

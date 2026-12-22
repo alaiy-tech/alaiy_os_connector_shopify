@@ -14,13 +14,17 @@ runs the bench, not per seller, and never stored on a Shopify Connection row.
 Each seller's resulting token is stored on THEIR OWN Shopify Connection,
 scoped like every other per-store credential in this connector.
 
-Why the token is not refreshed
--------------------------------
-The existing client_credentials path mints a short-lived token from a secret
-the connection holds, so it can silently re-mint on a 401. An
-authorization-code offline token has no expiry and no refresh grant -- there
-is nothing to re-mint it from. A 401 on an OAuth-connected store means the
-seller uninstalled or revoked the app; the only remedy is reconnecting.
+How the token is kept alive
+---------------------------
+An authorization-code install asks for the permanent offline token unless the site setting
+shopify_oauth_expiring is on. A public app may not hold the permanent kind, so a site that serves
+one turns it on. The expiring token lasts an hour and comes with a refresh token, which is
+exchanged for a new pair before or after the access token expires (refresh_oauth_token). An
+install made through the embedded page (exchange_id_token) is always the expiring kind.
+
+A store holding a permanent token has no refresh token and no expiry recorded: it keeps working
+until Shopify stops accepting it, and then the only remedy is reconnecting. A refused refresh
+means the seller uninstalled or revoked the app, and also needs a reconnect.
 """
 
 import hashlib
@@ -211,16 +215,59 @@ def verify_callback_hmac(query_params: dict) -> bool:
     return hmac.compare_digest(digest, received)
 
 
+def _token_result(data: dict) -> dict:
+    """The fields of a token response this connector keeps. A token that expires comes with
+    `expires_in` (seconds) and a `refresh_token`."""
+    token = (data.get("access_token") or "").strip()
+    if not token:
+        raise RuntimeError("Shopify returned no access token.")
+    return {
+        "access_token": token,
+        "scope": data.get("scope") or "",
+        "expires_in": data.get("expires_in"),
+        "refresh_token": (data.get("refresh_token") or "").strip(),
+    }
+
+
 def exchange_code_for_token(shop: str, code: str) -> dict:
     """Trade the one-time authorization code for this shop's offline access
     token. `shop` must already have passed normalize_shop_domain -- this
-    posts the app's client secret to it."""
+    posts the app's client secret to it.
+
+    `expiring` asks for the token that expires after an hour and comes with a refresh token. It is
+    sent only when the site setting shopify_oauth_expiring is on, so a site that does not serve a
+    public app keeps the permanent token it has always received."""
+    body = {
+        "client_id": _require(_app_client_id(), "shopify_oauth_client_id"),
+        "client_secret": _require(_app_client_secret(), "shopify_oauth_client_secret"),
+        "code": code,
+    }
+    if frappe.conf.get("shopify_oauth_expiring"):
+        body["expiring"] = 1
+    resp = requests.post(f"https://{shop}/admin/oauth/access_token", json=body, timeout=15)
+    if resp.status_code != 200:
+        # Shopify's error body can echo the request back; never surface it.
+        raise RuntimeError(f"Shopify token exchange failed (HTTP {resp.status_code}).")
+
+    return _token_result(resp.json())
+
+
+def exchange_id_token(shop: str, id_token: str) -> dict:
+    """Trade the ID token App Bridge issued to the embedded page for this shop's expiring offline access token.
+
+    Used when a store was installed through Shopify's own install: the seller never went through the authorize
+    redirect, so there is no code to trade. `shop` is the destination of an ID token that verify_id_token has
+    accepted -- this posts the app's client secret to it."""
     resp = requests.post(
         f"https://{shop}/admin/oauth/access_token",
         json={
             "client_id": _require(_app_client_id(), "shopify_oauth_client_id"),
             "client_secret": _require(_app_client_secret(), "shopify_oauth_client_secret"),
-            "code": code,
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "subject_token": id_token,
+            "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+            "requested_token_type": "urn:shopify:params:oauth:token-type:offline-access-token",
+            "expiring": 1,
         },
         timeout=15,
     )
@@ -228,11 +275,65 @@ def exchange_code_for_token(shop: str, code: str) -> dict:
         # Shopify's error body can echo the request back; never surface it.
         raise RuntimeError(f"Shopify token exchange failed (HTTP {resp.status_code}).")
 
-    data = resp.json()
-    token = (data.get("access_token") or "").strip()
-    if not token:
-        raise RuntimeError("Shopify returned no access token.")
-    return {"access_token": token, "scope": data.get("scope") or ""}
+    return _token_result(resp.json())
+
+
+RECONNECT_MESSAGE = "Shopify no longer accepts this connection. Reconnect the store with Connect to Shopify."
+
+
+def refresh_oauth_token(connection) -> str:
+    """Trade a store's refresh token for a new access token and a new refresh token, store both,
+    and return the access token.
+
+    Each refresh returns a new refresh token, which replaces the stored one. A refused refresh
+    (expired, revoked, or the app was uninstalled) cannot be repaired from here, so the store is
+    marked as needing a reconnect.
+    """
+    from frappe.utils.password import get_decrypted_password, set_encrypted_password
+
+    from alaiy_os_connector_shopify.shopify.auth import store_access_token
+
+    refresh_token = get_decrypted_password(
+        connection.doctype, connection.name, "sh_refresh_token", raise_exception=False
+    )
+    if not refresh_token:
+        _needs_reconnect(connection)
+        raise RuntimeError(RECONNECT_MESSAGE)
+
+    shop = normalize_shop_domain(connection.sh_shop_url)
+    resp = requests.post(
+        f"https://{shop}/admin/oauth/access_token",
+        json={
+            "client_id": _require(_app_client_id(), "shopify_oauth_client_id"),
+            "client_secret": _require(_app_client_secret(), "shopify_oauth_client_secret"),
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+        },
+        timeout=15,
+    )
+    if resp.status_code in (400, 401, 403):
+        _needs_reconnect(connection)
+        raise RuntimeError(RECONNECT_MESSAGE)
+    if resp.status_code != 200:
+        raise RuntimeError(f"Shopify token refresh failed (HTTP {resp.status_code}).")
+
+    result = _token_result(resp.json())
+    # The new refresh token is written before the access token because store_access_token commits: that commit
+    # keeps both. Shopify has already retired the old refresh token, so losing the new one to a later rollback
+    # would leave the store unable to refresh again.
+    if result["refresh_token"]:
+        set_encrypted_password(connection.doctype, connection.name, result["refresh_token"], "sh_refresh_token")
+    store_access_token(connection, result["access_token"], expires_in=result["expires_in"])
+    return result["access_token"]
+
+
+def _needs_reconnect(connection) -> None:
+    connection.db_set(
+        {"last_status": "error", "last_status_message": RECONNECT_MESSAGE[:140]}, update_modified=False
+    )
+    # Committed here because the caller raises straight after: the sync or job that called this rolls back, and the
+    # marker is what tells the seller the store needs reconnecting.
+    frappe.db.commit()  # nosemgrep: frapsec-manual-commit
 
 
 def fetch_shop_identity(shop: str, access_token: str) -> dict:
@@ -269,7 +370,10 @@ def _connection_id_from_shop(shop: str) -> str:
     return f"{base}-{n}"
 
 
-def upsert_oauth_connection(shop: str, access_token: str, shop_gid: str, scope: str = "", connection_id: str = None, label: str = None):
+def upsert_oauth_connection(
+    shop: str, access_token: str, shop_gid: str, scope: str = "", connection_id: str = None, label: str = None,
+    expires_in=None, refresh_token: str = "",
+):
     """Create or update a Shopify Connection from a completed OAuth install.
 
     `connection_id` reconnects an existing row (e.g. after a revoke) without
@@ -305,5 +409,11 @@ def upsert_oauth_connection(shop: str, access_token: str, shop_gid: str, scope: 
     # Through the same encrypted path shopify/auth.py uses for a
     # client_credentials token -- straight to __Auth, not the plain column.
     from alaiy_os_connector_shopify.shopify.auth import store_access_token
-    store_access_token(conn, access_token, expires_in=None)
+
+    # The refresh token is written first because store_access_token commits, and that commit keeps both.
+    if refresh_token:
+        from frappe.utils.password import set_encrypted_password
+
+        set_encrypted_password(conn.doctype, conn.name, refresh_token, "sh_refresh_token")
+    store_access_token(conn, access_token, expires_in=expires_in)
     return conn

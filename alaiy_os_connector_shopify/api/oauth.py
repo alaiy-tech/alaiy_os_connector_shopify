@@ -82,6 +82,8 @@ def callback():
             scope=token_data.get("scope") or "",
             connection_id=state_payload.get("connection_id") or None,
             label=state_payload.get("label") or shop_identity.get("name") or None,
+            expires_in=token_data.get("expires_in"),
+            refresh_token=token_data.get("refresh_token") or "",
         )
 
         # The connection's own form, not the list -- show_oauth_result_if_returning

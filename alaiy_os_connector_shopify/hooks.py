@@ -183,6 +183,9 @@ scheduler_events = {
     ],
 }
 
+# The app's page inside the Shopify admin.
+page_renderer = ["alaiy_os_connector_shopify.embedded_page.ShopifyAppPage"]
+
 doc_events = {
     "Item": {
         # Item saves NO LONGER push to Shopify -- the Shopify Product Listing
