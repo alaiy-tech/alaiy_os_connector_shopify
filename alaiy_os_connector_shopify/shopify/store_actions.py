@@ -344,9 +344,10 @@ def _cancel_order(execute, params):
 
 def _refund_order(execute, params):
 	order = _order(execute, params)
-	amount = _number(params, "amount", float)
 	money = order["totalReceivedSet"]["shopMoney"]
 	left = float(money["amount"]) - float(order["totalRefundedSet"]["shopMoney"]["amount"])
+	# No amount means everything that has not been refunded yet.
+	amount = left if params.get("amount") in (None, "") else _number(params, "amount", float)
 	if not 0 < amount <= left + 0.001:
 		raise ActionError(f"The amount must be above 0 and at most {left:.2f} {money['currencyCode']}.")
 	paid = [
