@@ -170,8 +170,13 @@ def _quoted(value):
 
 def _variant(execute, params):
 	sku = _need(params, "sku")
-	nodes = execute(VARIANT, {"q": f"sku:{_quoted(sku)}"})["productVariants"]["nodes"]
-	nodes = [n for n in nodes if (n.get("sku") or "").lower() == sku.lower()]
+	# A variant with no SKU is known by its Shopify id.
+	if sku.startswith("gid://shopify/ProductVariant/"):
+		nodes = execute(VARIANT, {"q": f"id:{sku.rsplit('/', 1)[-1]}"})["productVariants"]["nodes"]
+		nodes = [{**n, "sku": "no SKU"} for n in nodes if n["id"] == sku]
+	else:
+		nodes = execute(VARIANT, {"q": f"sku:{_quoted(sku)}"})["productVariants"]["nodes"]
+		nodes = [n for n in nodes if (n.get("sku") or "").lower() == sku.lower()]
 	if not nodes:
 		raise ActionError(f"No product with SKU {sku} in this store.")
 	if len(nodes) > 1:
