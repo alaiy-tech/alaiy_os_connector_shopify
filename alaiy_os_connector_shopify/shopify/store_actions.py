@@ -95,6 +95,68 @@ RETURN = """mutation Return($returnInput: ReturnInput!) {
  returnCreate(returnInput: $returnInput) { userErrors { field message } } }"""
 
 
+ORDER_LINES = """query OrderLines($id: ID!) { order(id: $id) { lineItems(first: 100) { nodes {
+ sku currentQuantity } } } }"""
+
+EDIT_BEGIN = """mutation EditBegin($id: ID!) { orderEditBegin(id: $id) { calculatedOrder { id
+ lineItems(first: 100) { nodes { id sku } } } userErrors { field message } } }"""
+
+EDIT_ADD = """mutation EditAdd($id: ID!, $variantId: ID!, $quantity: Int!) {
+ orderEditAddVariant(id: $id, variantId: $variantId, quantity: $quantity, allowDuplicates: true) {
+ userErrors { field message } } }"""
+
+EDIT_QUANTITY = """mutation EditQuantity($id: ID!, $lineItemId: ID!, $quantity: Int!) {
+ orderEditSetQuantity(id: $id, lineItemId: $lineItemId, quantity: $quantity, restock: true) {
+ userErrors { field message } } }"""
+
+EDIT_COMMIT = """mutation EditCommit($id: ID!, $notifyCustomer: Boolean) {
+ orderEditCommit(id: $id, notifyCustomer: $notifyCustomer) { userErrors { field message } } }"""
+
+PRODUCT_MEDIA = """mutation Media($product: ProductUpdateInput!, $media: [CreateMediaInput!]) {
+ productUpdate(product: $product, media: $media) { userErrors { field message } } }"""
+
+PUBLICATIONS = """query Publications { publications(first: 25) { nodes { id name } } }"""
+
+PUBLISH = """mutation Publish($id: ID!, $input: [PublicationInput!]!) {
+ publishablePublish(id: $id, input: $input) { userErrors { field message } } }"""
+
+UNPUBLISH = """mutation Unpublish($id: ID!, $input: [PublicationInput!]!) {
+ publishableUnpublish(id: $id, input: $input) { userErrors { field message } } }"""
+
+LOCATIONS = """query Locations { locations(first: 50) { nodes { id name } } }"""
+
+TRANSFER = """mutation Transfer($input: InventoryTransferCreateAsReadyToShipInput!, $key: String!) {
+ inventoryTransferCreateAsReadyToShip(input: $input) @idempotent(key: $key) { userErrors { field message } } }"""
+
+GIFT_CARD = """mutation GiftCard($input: GiftCardCreateInput!) {
+ giftCardCreate(input: $input) { userErrors { field message } } }"""
+
+PAGE_CREATE = """mutation Page($page: PageCreateInput!) {
+ pageCreate(page: $page) { userErrors { field message } } }"""
+
+MARKETS = """query Markets { markets(first: 50) { nodes { id name status } } }"""
+
+MARKET_UPDATE = """mutation Market($id: ID!, $input: MarketUpdateInput!) {
+ marketUpdate(id: $id, input: $input) { userErrors { field message } } }"""
+
+GRANTED = """query Granted { currentAppInstallation { accessScopes { handle } } }"""
+
+REPORT = """query Report($query: String!) { shopifyqlQuery(query: $query) {
+ parseErrors tableData { columns { name } rows } } }"""
+
+#: Permissions a store grants only when it first asks for something that needs one.
+NEEDS = {
+	"add_order_item": "write_order_edits",
+	"set_item_quantity": "write_order_edits",
+	"publish_product": "write_publications",
+	"unpublish_product": "write_publications",
+	"transfer_stock": "write_inventory_transfers",
+	"create_gift_card": "write_gift_cards",
+	"create_page": "write_online_store_pages",
+	"set_market_status": "write_markets",
+}
+
+
 def _need(params, name):
 	value = str(params.get(name) or "").strip()
 	if not value:
@@ -488,6 +550,159 @@ def _create_return(execute, params):
 	)
 
 
+def _quantity(params, minimum):
+	quantity = _number(params, "quantity", int)
+	if quantity < minimum:
+		raise ActionError(f"The quantity must be at least {minimum}.")
+	return quantity
+
+
+def _edit_order(execute, order, change, notify):
+	"""Shopify edits an order in a session: open it, stage the change, commit."""
+	begun = execute(EDIT_BEGIN, {"id": order["id"]})
+	_check(begun)
+	calculated = begun["orderEditBegin"]["calculatedOrder"]
+	change(calculated)
+	_check(execute(EDIT_COMMIT, {"id": calculated["id"], "notifyCustomer": notify}))
+
+
+def _add_order_item(execute, params):
+	order, variant = _order(execute, params), _variant(execute, params)
+	quantity = _quantity(params, 1)
+	if order["cancelledAt"]:
+		raise ActionError(f"Order {order['name']} is cancelled.")
+	notify = bool(params.get("notify_customer", False))
+
+	def apply(key):
+		def change(calculated):
+			variables = {"id": calculated["id"], "variantId": variant["id"], "quantity": quantity}
+			_check(execute(EDIT_ADD, variables))
+
+		_edit_order(execute, order, change, notify)
+
+	note = "customer is emailed" if notify else "customer is not emailed"
+	return f"Add {quantity} x {variant['product']['title']} ({variant['sku']}) to order {order['name']} ({note})", apply
+
+
+def _set_item_quantity(execute, params):
+	order, sku = _order(execute, params), _need(params, "sku")
+	quantity = _quantity(params, 0)
+	if order["cancelledAt"]:
+		raise ActionError(f"Order {order['name']} is cancelled.")
+	lines = execute(ORDER_LINES, {"id": order["id"]})["order"]["lineItems"]["nodes"]
+	lines = [l for l in lines if (l["sku"] or "").lower() == sku.lower() and l["currentQuantity"]]
+	if len(lines) != 1:
+		raise ActionError(f"Order {order['name']} has {len(lines)} lines with SKU {sku}.")
+	notify = bool(params.get("notify_customer", False))
+
+	def apply(key):
+		def change(calculated):
+			line = next(n for n in calculated["lineItems"]["nodes"] if (n["sku"] or "").lower() == sku.lower())
+			variables = {"id": calculated["id"], "lineItemId": line["id"], "quantity": quantity}
+			_check(execute(EDIT_QUANTITY, variables))
+
+		_edit_order(execute, order, change, notify)
+
+	before = lines[0]["currentQuantity"]
+	return f"Change {sku} on order {order['name']} from {before} to {quantity} (no refund or charge is made)", apply
+
+
+def _add_product_image(execute, params):
+	variant, url = _variant(execute, params), _need(params, "image_url")
+	if not url.startswith("https://"):
+		raise ActionError("Give the image as an https link.")
+	product = variant["product"]
+	variables = {"product": {"id": product["id"]}, "media": [{"originalSource": url, "mediaContentType": "IMAGE"}]}
+	return (
+		f"Add an image to {product['title']} from {url}",
+		lambda key: _check(execute(PRODUCT_MEDIA, variables)),
+	)
+
+
+def _named(nodes, name, what):
+	found = [n for n in nodes if n["name"].lower() == name.lower()]
+	if len(found) != 1:
+		names = ", ".join(n["name"] for n in nodes) or "none"
+		raise ActionError(f"No single {what} called {name}. There is: {names}.")
+	return found[0]
+
+
+def _publishing(execute, params, mutation, verb):
+	variant = _variant(execute, params)
+	channel = _named(execute(PUBLICATIONS, {})["publications"]["nodes"], _need(params, "channel"), "sales channel")
+	variables = {"id": variant["product"]["id"], "input": [{"publicationId": channel["id"]}]}
+	return (
+		f"{verb} {variant['product']['title']}: {channel['name']}",
+		lambda key: _check(execute(mutation, variables)),
+	)
+
+
+def _publish_product(execute, params):
+	return _publishing(execute, params, PUBLISH, "Publish")
+
+
+def _unpublish_product(execute, params):
+	return _publishing(execute, params, UNPUBLISH, "Unpublish")
+
+
+def _transfer_stock(execute, params):
+	variant, quantity = _variant(execute, params), _quantity(params, 1)
+	locations = execute(LOCATIONS, {})["locations"]["nodes"]
+	origin = _named(locations, _need(params, "from_location"), "location")
+	target = _named(locations, _need(params, "to_location"), "location")
+	if origin["id"] == target["id"]:
+		raise ActionError("Choose two different locations.")
+	transfer = {
+		"originLocationId": origin["id"],
+		"destinationLocationId": target["id"],
+		"lineItems": [{"inventoryItemId": variant["inventoryItem"]["id"], "quantity": quantity}],
+	}
+	return (
+		f"Create a transfer of {quantity} x {variant['sku']} from {origin['name']} to {target['name']} "
+		"(stock arrives when the transfer is received in Shopify)",
+		lambda key: _check(execute(TRANSFER, {"input": transfer, "key": key})),
+	)
+
+
+def _create_gift_card(execute, params):
+	amount, email = _number(params, "amount", float), _need(params, "email")
+	if not amount:
+		raise ActionError("The amount must be above 0.")
+	found = execute(CUSTOMER, {"q": f"email:{_quoted(email)}"})["customers"]["nodes"]
+	if len(found) != 1:
+		raise ActionError(f"No single customer with the email {email}.")
+	card = {
+		"initialAmount": {"amount": f"{amount:.2f}", "currencyCode": _need(params, "currency").upper()},
+		"customerId": found[0]["id"],
+		"recipientAttributes": {"id": found[0]["id"]},
+	}
+	money = card["initialAmount"]
+	return (
+		f"Issue a {money['amount']} {money['currencyCode']} gift card to {found[0]['displayName']} ({email}), "
+		"who is emailed the card",
+		lambda key: _check(execute(GIFT_CARD, {"input": card})),
+	)
+
+
+def _create_page(execute, params):
+	page = {"title": _need(params, "title"), "body": _need(params, "body"), "isPublished": False}
+	return (
+		f"Create the hidden page '{page['title']}' (publish it in Shopify when ready)",
+		lambda key: _check(execute(PAGE_CREATE, {"page": page})),
+	)
+
+
+def _set_market_status(execute, params):
+	name, status = _need(params, "market"), _need(params, "status").upper()
+	if status not in ("ACTIVE", "DRAFT"):
+		raise ActionError("Status must be ACTIVE or DRAFT.")
+	market = _named(execute(MARKETS, {})["markets"]["nodes"], name, "market")
+	return (
+		f"Market {market['name']}: {market['status']} to {status}",
+		lambda key: _check(execute(MARKET_UPDATE, {"id": market["id"], "input": {"status": status}})),
+	)
+
+
 ACTIONS = {
 	"update_product": _update_product,
 	"set_price": _set_price,
@@ -507,6 +722,15 @@ ACTIONS = {
 	"hold_order": _hold_order,
 	"release_hold": _release_hold,
 	"create_return": _create_return,
+	"add_order_item": _add_order_item,
+	"set_item_quantity": _set_item_quantity,
+	"add_product_image": _add_product_image,
+	"publish_product": _publish_product,
+	"unpublish_product": _unpublish_product,
+	"transfer_stock": _transfer_stock,
+	"create_gift_card": _create_gift_card,
+	"create_page": _create_page,
+	"set_market_status": _set_market_status,
 }
 
 
@@ -516,9 +740,38 @@ def _executor(connection):
 	return ShopifyGraphQLClient(connection).execute
 
 
+def _permission_link(connection, scope):
+	import frappe
+
+	shop = frappe.db.get_value("Shopify Connection", connection, "sh_shop_url") or ""
+	store = shop.replace("https://", "").split(".")[0]
+	client_id = (frappe.conf.get("shopify_oauth_client_id") or "").strip()
+	return f"https://admin.shopify.com/store/{store}/oauth/install?client_id={client_id}&optional_scopes={scope}"
+
+
+def require_scope(execute, scope, link):
+	"""Refuse with the link that grants `scope`, when the store has not granted it yet."""
+	granted = execute(GRANTED, {})["currentAppInstallation"]["accessScopes"]
+	if scope not in {s["handle"] for s in granted}:
+		raise ActionError(f"This needs one more permission. Allow it here, then ask again: {link()}")
+
+
 def plan(connection, kind, params):
 	"""The sentence the user confirms. Reads only."""
-	return plan_with(_executor(connection), kind, params)
+	execute = _executor(connection)
+	if kind in NEEDS:
+		require_scope(execute, NEEDS[kind], lambda: _permission_link(connection, NEEDS[kind]))
+	return plan_with(execute, kind, params)
+
+
+def report(connection, query):
+	"""Store analytics for a ShopifyQL query. Reads only."""
+	execute = _executor(connection)
+	require_scope(execute, "read_reports", lambda: _permission_link(connection, "read_reports"))
+	answer = execute(REPORT, {"query": query})["shopifyqlQuery"]
+	if answer["parseErrors"]:
+		raise ActionError("The report query is not valid: " + "; ".join(answer["parseErrors"]))
+	return answer["tableData"]
 
 
 def run(connection, kind, params, key, summary):

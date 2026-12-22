@@ -66,6 +66,15 @@ class TestActions(unittest.TestCase):
 				actions.plan_with(store, kind, {})
 			self.assertEqual(store.writes, [], kind)
 
+	def test_a_missing_permission_is_refused_with_the_link_to_grant_it(self):
+		granted = lambda query, variables: {"currentAppInstallation": {"accessScopes": [{"handle": "read_orders"}]}}
+		with self.assertRaisesRegex(actions.ActionError, "https://grant"):
+			actions.require_scope(granted, "write_gift_cards", lambda: "https://grant")
+		actions.require_scope(granted, "read_orders", lambda: "https://grant")
+
+	def test_every_permission_belongs_to_a_change(self):
+		self.assertLessEqual(set(actions.NEEDS), set(actions.ACTIONS))
+
 
 if __name__ == "__main__":
 	unittest.main()
