@@ -42,5 +42,12 @@ def open_app(id_token: str = None):
     """What the seller sees when the app opens in their admin: the store is installed (its access token kept on
     the first open) and connected. Only ever about the store the ID token names."""
     shop = verify_id_token(id_token)
-    _install(shop, id_token)
-    return {"shop": shop, "connected": True}
+    connection = _install(shop, id_token)
+    return {"shop": shop, "connected": True, "open_url": _open_url(shop, connection)}
+
+
+def _open_url(shop: str, connection) -> str:
+    """Where this store's seller carries on, if an app built on the connector names a place
+    through the `shopify_app_open_url` hook. Blank otherwise."""
+    hooks = frappe.get_hooks("shopify_app_open_url")
+    return frappe.get_attr(hooks[-1])(shop, connection) if hooks else ""
