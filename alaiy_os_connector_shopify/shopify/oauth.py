@@ -417,3 +417,30 @@ def upsert_oauth_connection(
         set_encrypted_password(conn.doctype, conn.name, refresh_token, "sh_refresh_token")
     store_access_token(conn, access_token, expires_in=expires_in)
     return conn
+
+
+def complete_install(params: dict):
+    """Finish an install from the query parameters Shopify redirected back with: check the signature
+    and the single-use state, trade the code for a token and keep it on the store's connection.
+
+    Returns (shop, connection, identity). For apps with a callback of their own, built on the URL
+    from build_install_url; they decide beforehand who the store belongs to."""
+    if not verify_callback_hmac(params):
+        raise RuntimeError("The request did not come from Shopify.")
+    state = consume_state(params.get("state"))
+    shop = normalize_shop_domain(params.get("shop"))
+    if not state or shop != state.get("shop") or not params.get("code"):
+        raise RuntimeError("The connection attempt expired or does not match this store.")
+
+    token = exchange_code_for_token(shop, params["code"])
+    identity = fetch_shop_identity(shop, token["access_token"])
+    connection = upsert_oauth_connection(
+        shop,
+        token["access_token"],
+        identity.get("id") or "",
+        scope=token.get("scope") or "",
+        label=identity.get("name") or None,
+        expires_in=token.get("expires_in"),
+        refresh_token=token.get("refresh_token") or "",
+    )
+    return shop, connection, identity
