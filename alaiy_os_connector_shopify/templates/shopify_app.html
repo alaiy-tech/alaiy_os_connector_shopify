@@ -14,6 +14,7 @@
     p { margin: 0 0 16px; color: #475569; }
     .state { display: flex; align-items: center; gap: 8px; font-weight: 600; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #16a34a; }
+    .open { display: inline-block; margin-top: 16px; padding: 8px 14px; border-radius: 8px; background: #0f172a; color: #fff; text-decoration: none; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -22,6 +23,7 @@
   <h1>Shopify connection</h1>
   <p id="message">Checking your store…</p>
   <div class="state" id="state" hidden><span class="dot"></span><span id="shop"></span></div>
+  <a class="open" id="open" target="_blank" rel="noopener" hidden>Open your account</a>
 </main>
 <script>
   (async function () {
@@ -44,6 +46,11 @@
       document.getElementById("shop").textContent = data.shop;
       document.getElementById("state").hidden = false;
       message.textContent = "The app is installed and your store is connected.";
+      if (data.open_url) {
+        var open = document.getElementById("open");
+        open.href = data.open_url;
+        open.hidden = false;
+      }
     } catch (e) {
       message.textContent = "We could not load your store. Reload this page from your Shopify admin.";
     }
