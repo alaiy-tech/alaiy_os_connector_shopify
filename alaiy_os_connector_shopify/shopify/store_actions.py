@@ -18,7 +18,7 @@ class ActionError(ValueError):
 
 
 VARIANT = """query Variant($q: String!) { productVariants(first: 2, query: $q) { nodes {
- id sku price inventoryItem { id inventoryLevels(first: 20) { nodes { location { id name }
+ id sku price inventoryItem { id tracked inventoryLevels(first: 20) { nodes { location { id name }
  quantities(names: ["available"]) { quantity } } } } product { id title status } } } }"""
 
 ORDER = """query Order($q: String!) { orders(first: 2, query: $q) { nodes {
@@ -262,6 +262,8 @@ def _set_stock(execute, params):
 	variant = _variant(execute, params)
 	quantity = _number(params, "quantity", int)
 	item = variant["inventoryItem"]
+	if item.get("tracked") is False:
+		raise ActionError("Shopify does not track stock for this product. Turn on tracking in Shopify first.")
 	levels = item["inventoryLevels"]["nodes"]
 	wanted = str(params.get("location") or "").strip().lower()
 	if wanted:
@@ -390,7 +392,7 @@ def _create_product(execute, params):
 		"descriptionHtml": str(params.get("description") or ""),
 		"status": "DRAFT",
 		"productOptions": [{"name": "Title", "values": [{"name": "Default Title"}]}],
-		"variants": [{"optionValues": [option], "price": price, "sku": sku}],
+		"variants": [{"optionValues": [option], "price": price, "sku": sku, "inventoryItem": {"tracked": True}}],
 	}
 	return (
 		f"Create draft product '{title}', SKU {sku}, price {price}",
